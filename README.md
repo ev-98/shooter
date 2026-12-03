@@ -7,8 +7,8 @@
 SHOOTER is a pixel-art Wild West quick-draw duel. Play solo, local two-player, or online.<br>
 Free download for Windows, macOS, and Linux.
 
-<a href="https://ev-98.github.io/shooter-site/"><img src="assets/steam_logo.svg" alt="Steam" width="240"></a><br>
-<b>COMING SOON!</b>
+<a href="https://store.steampowered.com/app/5606100/shooter/?beta=1"><img src="assets/steam_logo.svg" alt="Steam" width="240"></a><br>
+<b>AVAILABLE ON STEAM!</b>
 
 ### ⬇ Direct Download
 
