@@ -1,5 +1,6 @@
 pygame>=2.1.0
 websockets>=11.0
+certifi
 python-dotenv>=1.0
 
 # Steamworks wrapper (see steam_integration.py). Not on PyPI under any

@@ -9,16 +9,70 @@ import asyncio
 import json
 import os
 import queue
+import socket
+import ssl
 import threading
 import time
+import traceback
 
+import certifi
 import websockets
 from dotenv import load_dotenv
+from websockets.exceptions import ConnectionClosed, InvalidHandshake
 
+from paths import user_data_dir
 from version import DEFAULT_RELAY_URL
 
 load_dotenv()
 _SERVER_URL = os.environ.get("SERVER_URL", DEFAULT_RELAY_URL)
+
+
+_LOG_MAX_BYTES = 512 * 1024
+
+
+def friendly_error(exc: BaseException, was_connected: bool = False) -> str:
+    """Map a connection exception to a short message that fits the error line.
+
+    Raw exception text (e.g. "[SSL: CERTIFICATE_VERIFY_FAILED] certificate
+    verify failed: unable to get local issuer certificate (_ssl.c:1006)")
+    overflows the screen and means nothing to players. The full detail
+    goes to network.log instead.
+    """
+    if isinstance(exc, ConnectionClosed):
+        rcvd = exc.rcvd
+        if rcvd is not None and rcvd.code == 1013:
+            return "SERVER FULL - TRY AGAIN LATER"
+        return "CONNECTION LOST"
+    if was_connected:
+        return "CONNECTION LOST"
+    # Order matters: SSL errors and timeouts are OSError subclasses.
+    if isinstance(exc, ssl.SSLError):
+        return "SECURE CONNECTION FAILED"
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
+        return "SERVER NOT RESPONDING"
+    if isinstance(exc, socket.gaierror):
+        return "NO INTERNET CONNECTION"
+    if isinstance(exc, (ConnectionRefusedError, InvalidHandshake)):
+        return "SERVER UNAVAILABLE"
+    if isinstance(exc, OSError):
+        return "CAN'T REACH SERVER"
+    return "CONNECTION FAILED"
+
+
+def _log_network_error(exc: BaseException, url: str) -> None:
+    """Append the full traceback to network.log for bug reports.
+
+    Frozen builds have no console, so this is the only record of what
+    actually went wrong. Capped so a flaky connection can't grow it forever.
+    """
+    path = os.path.join(user_data_dir(), "network.log")
+    try:
+        mode = "w" if os.path.exists(path) and os.path.getsize(path) > _LOG_MAX_BYTES else "a"
+        with open(path, mode) as f:
+            f.write(f"\n--- {time.strftime('%Y-%m-%d %H:%M:%S')}  {url} ---\n")
+            traceback.print_exception(type(exc), exc, exc.__traceback__, file=f)
+    except OSError:
+        pass
 
 
 class NetworkClient:
@@ -48,14 +102,22 @@ class NetworkClient:
 
     async def _main(self):
         try:
-            async with websockets.connect(self._url, open_timeout=5) as ws:
+            # Use certifi's CA bundle: frozen builds (PyInstaller, esp. macOS)
+            # can't find the system CA store, so TLS verification fails with
+            # "unable to get local issuer certificate" without this.
+            ssl_ctx = None
+            if self._url.startswith("wss://"):
+                ssl_ctx = ssl.create_default_context(cafile=certifi.where())
+            async with websockets.connect(self._url, open_timeout=5, ssl=ssl_ctx) as ws:
                 self._ws = ws
                 self._out_queue = asyncio.Queue()
                 self.connected = True
                 await asyncio.gather(self._recv_loop(), self._send_loop())
         except Exception as e:
-            self.error = str(e)
-            self.incoming.put({"type": "connect_error", "msg": str(e)})
+            _log_network_error(e, self._url)
+            self.error = friendly_error(e, was_connected=self.connected)
+            self.connected = False
+            self.incoming.put({"type": "connect_error", "msg": self.error})
 
     async def _recv_loop(self):
         async for raw in self._ws:
