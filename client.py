@@ -84,6 +84,7 @@ class NetworkClient:
         self._ws = None
         self._out_queue: asyncio.Queue | None = None
         self._draw_receive_time: float | None = None
+        self._closing = False  # True once *we* asked to close the socket
 
     def connect(self, url: str = None):
         """Connect to relay server. Accepts full ws:// URL or bare host string."""
@@ -91,6 +92,9 @@ class NetworkClient:
         if not url.startswith("ws://") and not url.startswith("wss://"):
             url = f"ws://{url}:8765"
         self._url = url
+        self.connected = False
+        self.error = None
+        self._closing = False
         self._draw_receive_time = None
         self._loop = asyncio.new_event_loop()
         t = threading.Thread(target=self._run, daemon=True)
@@ -112,7 +116,16 @@ class NetworkClient:
                 self._ws = ws
                 self._out_queue = asyncio.Queue()
                 self.connected = True
-                await asyncio.gather(self._recv_loop(), self._send_loop())
+                send_task = asyncio.ensure_future(self._send_loop())
+                try:
+                    await self._recv_loop()
+                finally:
+                    send_task.cancel()
+                if not self._closing:
+                    # The server closed cleanly (e.g. relay restart sends
+                    # 1001 "going away"). `async for` swallows that, so
+                    # surface it or the player sits waiting forever.
+                    raise ConnectionError("server closed the connection")
         except Exception as e:
             _log_network_error(e, self._url)
             self.error = friendly_error(e, was_connected=self.connected)
@@ -153,6 +166,9 @@ class NetworkClient:
             return None
 
     def close(self):
-        if self._loop and self._ws:
+        self._closing = True
+        # Loop stops once the connection has already died; scheduling on it
+        # then would just leak an un-awaited coroutine.
+        if self._loop and self._ws and self._loop.is_running():
             asyncio.run_coroutine_threadsafe(self._ws.close(), self._loop)
         self.connected = False

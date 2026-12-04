@@ -123,6 +123,11 @@ def _start_local_round(sess: Session):
 _ROUND_MSG_TYPES = {"ready", "draw", "false_start", "misfire", "cheat",
                     "result", "timeout", "key_pressed"}
 
+# States where an online match is underway; losing our connection in any of
+# these sends the player back to the online setup screen.
+_IN_MATCH_STATES = {State.MATCH_INTRO, State.LOBBY, State.READY, State.DRAW,
+                    State.RESULT, State.TIMEOUT, State.VICTORY}
+
 # Screens where background music plays; everything else is an active game
 # state (round in progress) where it cuts out.
 _MENU_MUSIC_STATES = {State.MENU, State.ONLINE_SETUP, State.SETTINGS,
@@ -258,7 +263,23 @@ def _poll_network(net: NetworkClient, sess: Session,
                 online_phase_ref[0] = "join_code"
 
         elif t == "connect_error":
-            sess.online_error = msg.get("msg", "Connection failed")
+            sess.online_error = msg.get("msg", "CONNECTION FAILED")
+            net.close()
+            if sess.state in _IN_MATCH_STATES:
+                # Our own link dropped mid-match. Without this the player is
+                # stranded (ESC is disabled in online rounds) waiting on
+                # messages that will never arrive.
+                sess.online_deferred_msgs = []
+                sess.state = State.ONLINE_SETUP
+                if online_phase_ref is not None:
+                    online_phase_ref[0] = "choose"
+            elif online_phase_ref is not None:
+                # Failed to connect, or dropped while waiting in a room —
+                # don't leave the player on a "waiting" screen forever.
+                if online_phase in ("join_connecting", "join_wait"):
+                    online_phase_ref[0] = "join_code"
+                elif online_phase in ("host_connecting", "host_wait"):
+                    online_phase_ref[0] = "choose"
 
 
 def _online_phase_sync(net: NetworkClient, sess: Session,
