@@ -112,6 +112,7 @@ class Session:
         self.misfire_player: int | None = None
         self.cheat_player: int | None = None
         self.online_wins: int = 0
+        self.opponent_wins: int = 0         # online: opponent's win count, for their name colour
         self.pressed_display: list = ["", ""]  # key shown above each player after press
         self.rematch_declined: bool = False
         self.online_deferred_msgs: list = []  # round messages held back until match intro finishes

@@ -40,6 +40,14 @@ RTT_PING_INTERVAL = 0.1  # seconds between pings
 MATCH_INTRO_DELAY = 2.5
 
 
+def _wins(msg: dict) -> int:
+    """Client-reported online win count. Untrusted, but only drives name colour."""
+    try:
+        return max(0, int(msg.get("wins", 0)))
+    except (TypeError, ValueError):
+        return 0
+
+
 def gen_code() -> str:
     code = ''.join(random.choices(string.ascii_uppercase, k=4))
     return code if code not in rooms else gen_code()
@@ -55,6 +63,7 @@ class Room:
         self._resolve_task = None
         self.prompt_key: str | None = None
         self.player_names: dict = {}
+        self.player_wins: dict = {}   # {player_idx: online wins} — cosmetic, for name colour
         self.player_rtt: dict = {}         # {player_idx: min rtt_ms so far}
         self.player_rtt_samples: dict = {} # {player_idx: [rtt_ms, ...]}
         self.rematch_votes: set = set()
@@ -205,6 +214,7 @@ async def handler(websocket):
                 room = Room(code)
                 room.players.append(websocket)
                 room.player_names[0] = msg.get("name", "PLAYER")[:8].upper()
+                room.player_wins[0] = _wins(msg)
                 rooms[code] = room
                 player_idx = 0
                 await websocket.send(json.dumps({"type": "created", "code": code}))
@@ -220,9 +230,11 @@ async def handler(websocket):
                     continue
                 room.players.append(websocket)
                 room.player_names[1] = msg.get("name", "PLAYER")[:8].upper()
+                room.player_wins[1] = _wins(msg)
                 player_idx = 1
                 await websocket.send(json.dumps({"type": "joined", "code": code}))
-                await room.broadcast({"type": "start", "names": room.player_names})
+                await room.broadcast({"type": "start", "names": room.player_names,
+                                       "wins": room.player_wins})
                 asyncio.create_task(room.measure_rtt())
                 asyncio.create_task(room.start_round(after_intro=True))
 
@@ -258,10 +270,13 @@ async def handler(websocket):
 
             elif t == "rematch_vote" and room is not None and player_idx is not None:
                 room.rematch_votes.add(player_idx)
+                if "wins" in msg:  # count may have gone up since the last match
+                    room.player_wins[player_idx] = _wins(msg)
                 await room.broadcast({"type": "rematch_vote", "player": player_idx})
                 if len(room.rematch_votes) >= len(room.players):
                     room.rematch_votes.clear()
-                    await room.broadcast({"type": "start", "names": room.player_names})
+                    await room.broadcast({"type": "start", "names": room.player_names,
+                                       "wins": room.player_wins})
                     room.state = "waiting"
                     asyncio.create_task(room.start_round(after_intro=True))
 

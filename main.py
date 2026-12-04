@@ -75,6 +75,15 @@ def player_labels(session: Session):
     return "P1", "P2"
 
 
+def label_wins(session: Session) -> tuple[int, int]:
+    """Win counts behind each name label (P1 seat, P2 seat), for name colour."""
+    if session.mode == Mode.ONLINE:
+        if session.player_idx == 0:
+            return session.online_wins, session.opponent_wins
+        return session.opponent_wins, session.online_wins
+    return session.online_wins, 0
+
+
 def reset_draw_timer() -> float:
     return time.perf_counter() + random.uniform(DRAW_MIN, DRAW_MAX)
 
@@ -220,6 +229,10 @@ def _poll_network(net: NetworkClient, sess: Session,
             names = msg.get("names", {})
             opp_idx = str(1 - (sess.player_idx or 0))
             sess.opponent_name = names.get(opp_idx, "OPPONENT")
+            try:
+                sess.opponent_wins = max(0, int(msg.get("wins", {}).get(opp_idx, 0)))
+            except (TypeError, ValueError, AttributeError):
+                sess.opponent_wins = 0
             sess.scores = [0, 0]
             sess.reset_round()
             sess.online_deferred_msgs = []
@@ -286,11 +299,13 @@ def _online_phase_sync(net: NetworkClient, sess: Session,
                        online_phase: str, join_code_buf: str) -> str:
     """Transition online_phase based on connection + session state."""
     if online_phase == "host_connecting" and net.connected:
-        net.send({"type": "create", "name": sess.settings.player_name})
+        net.send({"type": "create", "name": sess.settings.player_name,
+                  "wins": sess.online_wins})
         return "host_wait"
     if online_phase == "join_connecting" and net.connected:
         net.send({"type": "join", "code": join_code_buf,
-                  "name": sess.settings.player_name})
+                  "name": sess.settings.player_name,
+                  "wins": sess.online_wins})
         return "join_wait"
     if online_phase == "join_wait" and sess.state in (State.LOBBY, State.READY):
         return "in_game"
@@ -528,6 +543,7 @@ def main_v2():
                             sess.is_host = True
                             sess.player_idx = 0
                             sess.opponent_name = ""
+                            sess.opponent_wins = 0
                         elif k == pygame.K_j:
                             online_phase_ref[0] = "join_code"
                             join_code_buf = ""
@@ -625,7 +641,7 @@ def main_v2():
                     if sess.mode == Mode.ONLINE:
                         if k == pygame.K_SPACE and not rematch_voted and not sess.rematch_declined:
                             rematch_voted = True
-                            net.send({"type": "rematch_vote"})
+                            net.send({"type": "rematch_vote", "wins": sess.online_wins})
                         elif k == pygame.K_ESCAPE:
                             net.close()
                             online_phase_ref[0] = "choose"
@@ -862,11 +878,11 @@ def main_v2():
             elif st == State.READY:
                 render_ready(surf, fonts, tick, sess.mode, sess.scores, p1l, p2l,
                              best_solo=sess.best_solo, settings=sess.settings,
-                             online_wins=sess.online_wins)
+                             label_wins=label_wins(sess))
             elif st == State.DRAW:
                 render_draw(surf, fonts, tick, sess.mode, sess.scores, p1l, p2l,
                             flash_val, best_solo=sess.best_solo, settings=sess.settings,
-                            prompt_char=sess.prompt_char, online_wins=sess.online_wins,
+                            prompt_char=sess.prompt_char, label_wins=label_wins(sess),
                             pressed_display=sess.pressed_display)
             elif st == State.RESULT:
                 if _final_round:
@@ -885,7 +901,7 @@ def main_v2():
                               flash=flash_val,
                               countdown=_cd,
                               misfire_player=sess.misfire_player,
-                              online_wins=sess.online_wins,
+                              label_wins=label_wins(sess),
                               pressed_display=sess.pressed_display,
                               cheat_player=sess.cheat_player,
                               disconnect_label=(
